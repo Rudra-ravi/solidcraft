@@ -1129,20 +1129,33 @@ fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
     let made = s.made_bodies();
     let (placed_doc, placed_state) = (s.doc.clone(), s.model.state());
     let feature_bodies = super::browser::held_body_names(s);
+    let deleted: Vec<u64> = s.doc.features.iter().map(|f| f.id).collect();
+    let mut removed_capture_joints = std::collections::BTreeSet::new();
+    for f in &s.doc.features {
+        if let FeatureKind::CapturePosition { joints: cjs, .. } = &f.kind {
+            for cj in cjs {
+                removed_capture_joints.insert(cj.joint);
+            }
+        }
+    }
     let gone_inputs: Vec<String> = s.doc.features.iter().flat_map(|f| f.param_names.clone()).collect();
     super::joints::delete_joints(s.doc_mut(), &joints);
     s.visibility.hidden_joints.clear();
     s.pending_joint_bases.clear();
-    let mut gone = Vec::new();
     while let Some(id) = s.doc.features.last().map(|f| f.id) {
-        gone.extend(s.doc_mut().delete_feature(id)?);
+        s.doc_mut().delete_feature(id)?;
     }
+    let gone_ids: std::collections::BTreeSet<u64> = deleted.iter().copied().collect();
     s.doc_mut().forget_input_marks(&gone_inputs);
     let gone_bodies: Vec<(u64, String)> = feature_bodies.into_iter().flat_map(|(id, names)| names.into_iter().map(move |name| (id, name))).collect();
     let deleted_bodies: std::collections::BTreeSet<String> = gone_bodies.iter().map(|(_, name)| name.clone()).collect();
     if !deleted_bodies.is_empty() {
         s.doc_mut().forget_bodies(&deleted_bodies);
     }
+    for jid in cleanup_capture_position_bases(s.doc_mut(), &removed_capture_joints) {
+        s.pending_joint_bases.remove(&jid);
+    }
+    s.doc_mut().keep_placed(&placed_doc, &gone_ids);
     if !groups.is_empty() {
         s.doc_mut().timeline_groups.clear();
         s.doc_mut().remove_configuration_folders(&groups);
@@ -1157,7 +1170,7 @@ fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
     forgotten.extend(s.placed_names_of_deleted((&placed_doc, &placed_state), &gone_bodies));
     s.forget_deleted_bodies(forgotten);
     let out = TimelineClearResult {
-        deleted: gone,
+        deleted,
         joints: (!joints.is_empty()).then_some(joints),
         groups: (!groups.is_empty()).then_some(groups),
         param_warnings: Vec::new(),

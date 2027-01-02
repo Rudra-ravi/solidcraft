@@ -10716,3 +10716,18 @@ fn timeline_clear_removes_all_features_in_one_undo_step() {
     let empty = run(&mut s, "timeline.clear", json!({}));
     assert_eq!(empty["deleted"], json!([]));
 }
+
+#[test]
+fn timeline_clear_preserves_direct_placement_after_captured_move() {
+    let mut s = Session::default();
+    let occ = run(&mut s, "component.create", json!({"name": "Part", "activate": false}))["occurrence"].as_u64().unwrap();
+    run(&mut s, "occurrence.move", json!({"occurrence": occ, "translate": [10, 0, 0], "capture": false, "move_grounded": true}));
+    run(&mut s, "component.capture_position", json!({}));
+    run(&mut s, "occurrence.move", json!({"occurrence": occ, "translate": [5, 0, 0], "capture": true, "move_grounded": true}));
+    let before_x = s.doc.occurrences.iter().find(|o| o.id == occ).unwrap().transform[3][0];
+    assert!((before_x - 15.0).abs() < 1e-9, "expected x=15 before clear, got {before_x}");
+    let reply = run(&mut s, "timeline.clear", json!({}));
+    assert_eq!(reply["deleted"].as_array().map(Vec::len), Some(1), "{reply}");
+    let after_x = s.doc.occurrences.iter().find(|o| o.id == occ).unwrap().transform[3][0];
+    assert!((after_x - 15.0).abs() < 1e-9, "direct placement should stay at x=15 after clear, got {after_x}");
+}
