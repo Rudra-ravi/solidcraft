@@ -30981,9 +30981,12 @@ fn feature_tools_with_constructor(
                 })
                 .collect()
         }
-        FeatureKind::Loft { sections, rails, rail_fit, centerline, connectors, leave, continuity, rails_leaning, .. }
+        FeatureKind::Loft { sections, rails, rail_fit, centerline, connectors, leave, continuity, rails_leaning, ruled, .. }
             if sections.iter().any(|s| s.point.is_some()) =>
         {
+            if *ruled {
+                return Err(DocError::Invalid("not supported: `ruled: true` on a loft to a point section".into()));
+            }
             if sections.iter().any(|s| !s.loop_3d.is_empty()) {
                 return Err(DocError::Invalid("not supported yet: a loft to a point from a 3D sketch loop".into()));
             }

@@ -788,7 +788,7 @@ fn rails_as_built(doc: &Document, st: &ModelState, rails: &[crate::SweepRail], c
 /// `at`, when given, asks for a new connector through that point ([`LoftHandles::proposed`]).
 pub fn loft_handles(doc: &Document, st: &ModelState, kind: &FeatureKind, component: u64, at: Option<&LoftHandleAt>) -> Result<LoftHandles> {
     match kind {
-        FeatureKind::Loft { sections, rails, centerline, connectors, leave, continuity, measured_spacing, .. } => {
+        FeatureKind::Loft { sections, rails, centerline, connectors, leave, continuity, measured_spacing, ruled, .. } => {
             if sections.iter().any(|s| s.point.is_some()) {
                 return Err(DocError::Invalid("a loft to a point has no connectors or end arrows".into()));
             }
@@ -811,8 +811,8 @@ pub fn loft_handles(doc: &Document, st: &ModelState, kind: &FeatureKind, compone
             let joins: Vec<Vec<bool>> = sections.iter().map(|s| super::surface::section_joins(s.ss, s.segs)).collect();
             let rails = rails_as_built(doc, st, rails, component, &sections)?;
             // The frames of the loft as it is built: through the outlines, without rails (a loft
-            // with holes or rails takes no end angle, and has none).
-            let plain = rails.is_empty() && !holes;
+            // with holes, rails or `ruled: true` takes no end angle, and has none).
+            let plain = rails.is_empty() && !holes && !*ruled;
             let flat: Vec<bool> = joins.iter().flatten().copied().collect();
             let homogeneous_spacing = !*measured_spacing;
             let frames: EndFrames = Box::new(move |shape: &kernel::LoftShape, secs: &[(Plane, Vec<Seg2>)]| {
@@ -825,6 +825,8 @@ pub fn loft_handles(doc: &Document, st: &ModelState, kind: &FeatureKind, compone
             });
             let refused = if !rails.is_empty() {
                 LeaveRefused::both(RAILS_TAKE_NO_LEAVE)
+            } else if *ruled {
+                LeaveRefused::both("a ruled loft takes no end angle or strength: turn off `ruled` first")
             } else if continuity.iter().any(|c| *c != kernel::Continuity::G0) {
                 // An end's continuity (#20545) is measured against its section's extrusion, not
                 // against the loft without it: its direction is set, and its strength is not.

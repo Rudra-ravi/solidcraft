@@ -18420,12 +18420,27 @@ fn solid_loft_ruled_three_sections_has_exact_frustum_volume() {
     let s0 = square(0.0, 10.0, "Z0");
     let s1 = square(10.0, 10.0, "Z10");
     let s2 = square(50.0, 5.0, "Z50");
-    run(&mut s, "solid.loft", json!({"sections": [{"sketch": s0}, {"sketch": s1}, {"sketch": s2}], "ruled": true, "body_name": "Ruled"}));
+    let made = run(&mut s, "solid.loft", json!({"sections": [{"sketch": s0}, {"sketch": s1}, {"sketch": s2}], "ruled": true, "body_name": "Ruled"}));
+    let loft_id = made["feature"].as_u64().unwrap();
     let m = run(&mut s, "inspect.measure", json!({"body": "Ruled"}));
     let vol = m["bodies"][0]["volume_mm3"].as_f64().unwrap();
     let expected = 4000.0 + (40.0 / 3.0) * (400.0 + 200.0 + 100.0);
     assert!((vol - expected).abs() < 1e-2, "ruled volume {vol} != expected {expected}");
-    // Ruled with g1 continuity is refused cleanly.
+    // Redefining without naming `ruled` preserves `ruled: true`, while explicit `ruled: false` turns it off.
+    run(
+        &mut s,
+        "timeline.redefine",
+        json!({"feature": loft_id, "command": "solid.loft", "params": {"sections": [{"sketch": s0}, {"sketch": s1}, {"sketch": s2}]}}),
+    );
+    let m_kept = run(&mut s, "inspect.measure", json!({"body": "Ruled"}));
+    assert!((m_kept["bodies"][0]["volume_mm3"].as_f64().unwrap() - expected).abs() < 1e-2, "redefine should preserve ruled: true");
+    run(
+        &mut s,
+        "timeline.redefine",
+        json!({"feature": loft_id, "command": "solid.loft", "params": {"sections": [{"sketch": s0}, {"sketch": s1}, {"sketch": s2}], "ruled": false}}),
+    );
+    assert!(matches!(s.doc.feature(loft_id).map(|f| &f.kind), Some(solidcraft_doc::FeatureKind::Loft { ruled: false, .. })));
+    // Ruled with g1 continuity or a point section is refused cleanly.
     let err = s
         .execute(
             "solid.loft",
@@ -18433,4 +18448,15 @@ fn solid_loft_ruled_three_sections_has_exact_frustum_volume() {
         )
         .unwrap_err();
     assert!(err.to_string().contains("ruled"), "{err}");
+    run(&mut s, "construct.plane.offset", json!({"base": "XY", "offset": 70, "name": "Apex"}));
+    let apex_sk = run(&mut s, "sketch.create", json!({"plane": "Apex"}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.point", json!({"point": [0, 0], "id": "tip"}));
+    run(&mut s, "sketch.finish", json!({}));
+    let pt_err = s
+        .execute(
+            "solid.loft",
+            &json!({"sections": [{"sketch": s0}, {"sketch": s1}, {"sketch": apex_sk, "point": "tip"}], "ruled": true, "operation": "new"}),
+        )
+        .unwrap_err();
+    assert!(pt_err.to_string().contains("ruled"), "{pt_err}");
 }

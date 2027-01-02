@@ -7602,6 +7602,13 @@ fn redefine(s: &mut Session, p: &Value, named: Option<&Feature>) -> Result<Value
     {
         parameters.entry("keep_circle_starts").or_insert_with(|| json!(true));
     }
+    // A redefine that does not name `ruled` keeps the stored choice while allowing an explicit false.
+    if let FeatureKind::Loft { ruled: true, .. } = &old.kind
+        && cid == "solid.loft"
+        && let Some(parameters) = params.as_object_mut()
+    {
+        parameters.entry("ruled").or_insert_with(|| json!(true));
+    }
     // A surface loft saved with sampled ends (before #20545's square ends) keeps them while its
     // continuity stays as it was, so its result does not move; one that picks other continuity
     // gets square ends, as a new one does.

@@ -12230,6 +12230,9 @@ pub(super) fn loft_kind(s: &mut Session, p: &Value) -> Result<FeatureKind> {
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`ruled` must be true or false"))?,
     };
     if ruled {
+        if sections.iter().any(|sec| sec.point.is_some()) {
+            return Err(bad(cmd, "`ruled: true` cannot be used with a point section"));
+        }
         if !rails.is_empty() || centerline.is_some() {
             return Err(bad(cmd, "`ruled: true` cannot be used with `rails` or `centerline`"));
         }
