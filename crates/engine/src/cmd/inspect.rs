@@ -2596,7 +2596,7 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
     let mut measured: std::collections::BTreeMap<String, (f64, Vec3, Vec3, Vec3)> = std::collections::BTreeMap::new();
     let mut unmatched = Vec::new();
 
-    let mut measure_named = |name: &str| -> Result<(f64, Vec3, Vec3, Vec3)> {
+    let measure_named = |measured: &mut std::collections::BTreeMap<String, (f64, Vec3, Vec3, Vec3)>, name: &str| -> Result<(f64, Vec3, Vec3, Vec3)> {
         if let Some(&entry) = measured.get(name) {
             return Ok(entry);
         }
@@ -2616,7 +2616,7 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => {
             for b in &world.bodies {
-                measure_named(&b.name)?;
+                measure_named(&mut measured, &b.name)?;
             }
             let names: Vec<String> = measured.keys().cloned().collect();
             let mut used = std::collections::BTreeSet::new();
@@ -2662,8 +2662,8 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut max_vol_diff, mut max_com_off, mut max_bbox_err) = (0.0_f64, 0.0_f64, 0.0_f64);
     let mut all_sym = unmatched.is_empty();
     for [a, b] in pairs_list {
-        let (vol_a, com_a, min_a, max_a) = measure_named(&a)?;
-        let (vol_b, com_b, min_b, max_b) = measure_named(&b)?;
+        let (vol_a, com_a, min_a, max_a) = measure_named(&mut measured, &a)?;
+        let (vol_b, com_b, min_b, max_b) = measure_named(&mut measured, &b)?;
         let vol_diff = (vol_a - vol_b).abs();
         let vol_pct = 100.0 * vol_diff / vol_a.max(vol_b).max(1e-12);
         let mc = mirror_plane.reflect(com_a);
