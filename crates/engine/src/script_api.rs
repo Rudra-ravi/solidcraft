@@ -252,6 +252,16 @@ declare function print(...values: unknown[]): void;
 declare const console: { log(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void };
 "#;
 
+/// Comment-free runtime declarations for `compact: true`.
+const COMPACT_HEADER: &str = r#"interface Expect { volume_mm3?: number; tol?: number; bodies?: number; bbox?: { min: [number, number, number]; max: [number, number, number] }; }
+interface StepOptions { expect?: Expect; }
+declare function check(ok: unknown, what: string): void;
+declare function expect(e: Expect): any;
+declare function cmd(id: string, params?: Record<string, unknown>, options?: StepOptions): any;
+declare function print(...values: unknown[]): void;
+declare const console: { log(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void };
+"#;
+
 /// One family's commands, as a tree of dotted names.
 #[derive(Default)]
 struct Node {
@@ -277,10 +287,10 @@ pub fn declarations_with(only: &[&str], compact: bool) -> String {
     for (_, alias, ty) in ALIASES {
         let _ = writeln!(out, "type {alias} = {ty};");
     }
-    if !compact {
-        out.push_str(HEADER);
+    if compact {
+        out.push_str(COMPACT_HEADER);
     } else {
-        out.push('\n');
+        out.push_str(HEADER);
     }
     let mut roots: BTreeMap<String, Node> = BTreeMap::new();
     for id in selected(only) {
@@ -307,8 +317,7 @@ pub fn declarations_with(only: &[&str], compact: bool) -> String {
         };
         let required = input.as_ref().and_then(|s| s["required"].as_array()).is_some_and(|r| !r.is_empty());
         let q = if required { "" } else { "?" };
-        let sig =
-            if compact { format!("(params{q}: {params}): {result}") } else { format!("(params{q}: {params}, options?: StepOptions): {result}") };
+        let sig = format!("(params{q}: {params}, options?: StepOptions): {result}");
         let mut parts = id.split('.');
         let Some(root) = parts.next() else { continue };
         let mut node = roots.entry(root.to_string()).or_default();
@@ -410,8 +419,7 @@ fn object(s: &Value, defs: &Value, depth: u32, compact: bool) -> String {
 /// The TypeScript type of a JSON Schema, read against `defs`; `unknown` past a few levels (the
 /// engine checks parameters; the types are for authors and editors).
 fn annotation(s: &Value, defs: &Value, depth: u32, compact: bool) -> String {
-    let max_depth = if compact { 4 } else { 7 };
-    if depth > max_depth {
+    if depth > 7 {
         return "unknown".into();
     }
     if let Some(r) = s["$ref"].as_str() {

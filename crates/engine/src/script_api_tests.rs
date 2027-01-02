@@ -168,6 +168,15 @@ fn compact_script_types_is_valid_typescript_and_smaller_than_full() {
     }
     assert_eq!(full["commands"], compact["commands"]);
     assert!(!compact_decl.contains("/**"), "compact declarations omit JSDoc comments");
+    assert!(compact_decl.contains("interface Expect"), "compact declarations keep Expect: {compact_decl}");
+    assert!(compact_decl.contains("interface StepOptions"), "compact declarations keep StepOptions: {compact_decl}");
+    assert!(
+        compact_decl.contains("declare function check(")
+            && compact_decl.contains("declare function expect(")
+            && compact_decl.contains("declare function cmd(")
+    );
+    assert!(compact_decl.contains("options?: StepOptions"), "compact signatures keep optional StepOptions: {compact_decl}");
+    assert!(compact_decl.contains("\"cut\"") && compact_decl.contains("\"join\""), "compact mode keeps optional enum variants: {compact_decl}");
     assert!(compact_decl.contains("length?: Length") || compact_decl.contains("length: Length"), "{compact_decl}");
     assert!(compact_decl.len() * 3 < full_decl.len(), "compact ({}) should be < 1/3 of full ({})", compact_decl.len(), full_decl.len());
 }
