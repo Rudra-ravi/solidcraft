@@ -8954,7 +8954,13 @@ fn redefine(s: &mut Session, p: &Value, named: Option<&Feature>) -> Result<Value
     };
     // And what became of a value that reads two ways in a moved component.
     let vectors = kept_vectors.as_ref().and_then(|k| k.get("warning")).and_then(Value::as_str).map(str::to_string);
-    let warning = [warning, vectors].into_iter().flatten().reduce(|a, b| format!("{a}. {b}"));
+    let cross_comp = if rolled_back {
+        None
+    } else {
+        let ws = super::features::cross_component_target_warnings(s, id, &model_before);
+        (!ws.is_empty()).then(|| ws.join("; "))
+    };
+    let warning = [warning, vectors, cross_comp].into_iter().flatten().reduce(|a, b| format!("{a}. {b}"));
     // Report the trial's rebuild, plus anything the session still had to compute itself (a kept
     // result its budget dropped); `s.model`'s own counters would only report the reuse (#5694).
     let name = s.doc.feature(id).map(|f| f.name.clone()).unwrap_or_default();

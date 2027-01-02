@@ -18405,9 +18405,38 @@ fn feature_targeting_body_in_other_component_warns_about_frame() {
     let mut s = Session::default();
     run(&mut s, "component.create", json!({"name": "Arm", "activate": true}));
     run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 20, "body_name": "Link"}));
-    // Activate root and cut a cylinder targeting Link inside Arm.
+    // Activate root, add a local body, and verify each targeting rule.
     run(&mut s, "component.activate", json!({"component": "root"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 20, "corner": [50, 0, 0], "body_name": "Local"}));
+
+    // New Body does not modify target bodies, so it must not warn about Arm.
+    let new_body = run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3, "height": 20, "base": [10, 10, 0], "operation": "new", "targets": ["Link"], "body_name": "Independent"}),
+    );
+    assert!(new_body.get("warning").is_none(), "new body should not warn about cross-component target: {new_body}");
+
+    // When nonempty `participants` overrides `targets` on a primitive, only `participants` is checked.
+    let overridden = run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3, "height": 20, "base": [60, 10, 0], "operation": "cut", "participants": ["Local"], "targets": ["Link"]}),
+    );
+    assert!(overridden.get("warning").is_none(), "overridden targets should not warn: {overridden}");
+
+    // Cutting Link directly from root warns about Arm.
     let reply = run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 20, "base": [10, 10, 0], "operation": "cut", "targets": ["Link"]}));
     let warn = reply["warning"].as_str().unwrap_or_default();
     assert!(warn.contains("Arm") && warn.contains("Link") && warn.contains("activate"), "expected cross-component frame warning: {reply}");
+
+    // Redefining a local root cut to target Link inside Arm also surfaces the warning.
+    let cut_id = overridden["feature"].as_u64().unwrap();
+    let redef = run(
+        &mut s,
+        "timeline.redefine",
+        json!({"feature": cut_id, "command": "solid.cylinder", "params": {"radius": 3, "height": 20, "base": [10, 10, 0], "operation": "cut", "targets": ["Link"]}}),
+    );
+    let rwarn = redef["warning"].as_str().unwrap_or_default();
+    assert!(rwarn.contains("Arm") && rwarn.contains("Link"), "expected cross-component warning on redefine: {redef}");
 }

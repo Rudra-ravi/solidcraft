@@ -2174,28 +2174,7 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
     // non-root component: it evaluates in the active component's frame and will shift when a joint
     // moves that component.
     let mut extra_warnings = renumbered;
-    if let Some(f) = s.doc.feature(id) {
-        let mut seen_targets = std::collections::BTreeSet::new();
-        let explicit_targets = f
-            .participants
-            .iter()
-            .filter(|t| *t != "*" && !t.starts_with(solidcraft_doc::PART_SCOPE))
-            .cloned()
-            .chain(string_list(UNKNOWN_COMMAND, p, "targets").unwrap_or_default());
-        for target in explicit_targets {
-            if !seen_targets.insert(target.clone()) {
-                continue;
-            }
-            let Some(body) = before.body(&target) else { continue };
-            let owner = s.doc.model_body_component(body);
-            if owner != 0 && owner != comp {
-                let comp_name = s.doc.components.iter().find(|c| c.id == owner).map(|c| c.name.as_str()).unwrap_or("component");
-                extra_warnings.push(format!(
-                    "target body `{target}` belongs to component `{comp_name}` (id {owner}), not the active component: this feature evaluates in the active component's frame and will shift if `{comp_name}` moves with a joint; activate `{comp_name}` first to keep it in its local frame"
-                ));
-            }
-        }
-    }
+    extra_warnings.extend(cross_component_target_warnings(s, id, &before));
     // A script that goes on with the name it gave would find no body.
     if !extra_warnings.is_empty() {
         let warnings = reply["warning"].as_str().map(str::to_string).into_iter().chain(extra_warnings);
@@ -2203,6 +2182,70 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
     }
     show_joined(s, id, &before, &shown);
     Ok(reply)
+}
+
+/// Warnings when a feature authored in one component targets a body owned by another non-root
+/// component, checking only the feature's effective targets and skipping `NewBody` operations.
+pub(super) fn cross_component_target_warnings(s: &Session, id: u64, before: &solidcraft_doc::ModelState) -> Vec<String> {
+    let Some(f) = s.doc.feature(id) else { return Vec::new() };
+    let is_new_body = matches!(
+        &f.kind,
+        FeatureKind::Box { operation: Operation::NewBody, .. }
+            | FeatureKind::Cylinder { operation: Operation::NewBody, .. }
+            | FeatureKind::Sphere { operation: Operation::NewBody, .. }
+            | FeatureKind::Torus { operation: Operation::NewBody, .. }
+            | FeatureKind::Cone { operation: Operation::NewBody, .. }
+            | FeatureKind::Wedge { operation: Operation::NewBody, .. }
+            | FeatureKind::Form { operation: Operation::NewBody, .. }
+            | FeatureKind::Extrude { operation: Operation::NewBody, .. }
+            | FeatureKind::Revolve { operation: Operation::NewBody, .. }
+            | FeatureKind::Loft { operation: Operation::NewBody, .. }
+            | FeatureKind::Sweep { operation: Operation::NewBody, .. }
+            | FeatureKind::Pipe { operation: Operation::NewBody, .. }
+            | FeatureKind::SolidSweep { operation: Operation::NewBody, .. }
+            | FeatureKind::Coil { operation: Operation::NewBody, .. }
+            | FeatureKind::Thicken { operation: Operation::NewBody, .. }
+    );
+    if is_new_body {
+        return Vec::new();
+    }
+    let typed_targets: &[solidcraft_doc::BodyName] = match &f.kind {
+        FeatureKind::Form { targets, .. }
+        | FeatureKind::Extrude { targets, .. }
+        | FeatureKind::Revolve { targets, .. }
+        | FeatureKind::Loft { targets, .. }
+        | FeatureKind::Sweep { targets, .. }
+        | FeatureKind::Pipe { targets, .. }
+        | FeatureKind::SolidSweep { targets, .. }
+        | FeatureKind::Emboss { targets, .. }
+        | FeatureKind::CellGrid { targets, .. }
+        | FeatureKind::LivingHinge { targets, .. }
+        | FeatureKind::Coil { targets, .. }
+        | FeatureKind::Thicken { targets, .. } => targets.as_slice(),
+        _ => &[],
+    };
+    let effective: Vec<&str> = if !typed_targets.is_empty() {
+        typed_targets.iter().map(AsRef::as_ref).collect()
+    } else {
+        f.participants.iter().filter(|t| *t != "*" && !t.starts_with(solidcraft_doc::PART_SCOPE)).map(String::as_str).collect()
+    };
+    let comp = f.component;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut warnings = Vec::new();
+    for target in effective {
+        if !seen.insert(target) {
+            continue;
+        }
+        let Some(body) = before.body(target) else { continue };
+        let owner = s.doc.model_body_component(body);
+        if owner != 0 && owner != comp {
+            let comp_name = s.doc.components.iter().find(|c| c.id == owner).map(|c| c.name.as_str()).unwrap_or("component");
+            warnings.push(format!(
+                "target body `{target}` belongs to component `{comp_name}` (id {owner}), not the active component: this feature evaluates in the active component's frame and will shift if `{comp_name}` moves with a joint; activate `{comp_name}` first to keep it in its local frame"
+            ));
+        }
+    }
+    warnings
 }
 
 /// The names of the bodies of `st` that are shown, for [`show_joined`]; empty when no body is
