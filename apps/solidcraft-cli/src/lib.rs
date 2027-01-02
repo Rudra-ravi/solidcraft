@@ -2613,16 +2613,16 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
         }
         (None, None) => {}
     }
-    let cam = match s.camera {
-        Some(cam) => cam,
-        None => solidcraft_engine::view::home_camera(&s).map_err(|e| e.to_string())?,
-    };
     let guides = Guides {
         grid: !args.iter().any(|a| a == "--no-grid"),
         axes: !args.iter().any(|a| a == "--no-axes"),
         sketches: !args.iter().any(|a| a == "--no-sketches"),
         viewport_height_px: h,
         ladder: solidcraft_engine::view::GridLadder::DEFAULT,
+    };
+    let cam = match s.camera {
+        Some(cam) => cam,
+        None => solidcraft_engine::view::home_camera_with_sketches(&s, guides.sketches).map_err(|e| e.to_string())?,
     };
     let mut scene = solidcraft_engine::view::scene_with_thread_markings(
         &s,

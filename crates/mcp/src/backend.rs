@@ -251,6 +251,9 @@ pub(crate) const PICTURE_SHOWN_NOT_ADVERTISED: &str = "screenshot: the connected
 pub(crate) const THREADS_NOT_ADVERTISED: &str =
     "screenshot: the connected app does not take `threads: false` and would draw the thread marks; update it, or leave `threads` out";
 
+pub(crate) const SKETCHES_NOT_ADVERTISED: &str =
+    "screenshot: the connected app does not take `sketches: false` and would draw the sketches; update it, or leave `sketches` out";
+
 /// What a call refused at the app's connection limit says (#10967): the app ran nothing, so
 /// `batch` says that, not that the steps may have run.
 pub(crate) const REFUSED_UNRUN: &str = "refused this call without running it";
@@ -415,16 +418,7 @@ impl Headless {
                     None => false,
                 };
                 let (w, h) = (dim(&p, "width", 1280.0), dim(&p, "height", 800.0));
-                // The camera `view.apply` chose, else the standard view framing the model.
-                let cam = match s.camera {
-                    Some(cam) => cam,
-                    None => {
-                        let mut cam = solidcraft_engine::view::home_camera(s).map_err(|e| e.to_string())?;
-                        cam.set_view(self.view);
-                        cam
-                    }
-                };
-                // The grid and the axes are drawn unless the request leaves them out.
+                // The grid, axes and visible sketches are drawn unless the request leaves them out.
                 let shown = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(true);
                 let guides = Guides {
                     grid: shown("grid"),
@@ -432,6 +426,15 @@ impl Headless {
                     sketches: shown("sketches"),
                     viewport_height_px: h,
                     ladder: solidcraft_engine::view::GridLadder::DEFAULT,
+                };
+                // The camera `view.apply` chose, else the standard view framing the model.
+                let cam = match s.camera {
+                    Some(cam) => cam,
+                    None => {
+                        let mut cam = solidcraft_engine::view::home_camera_with_sketches(s, guides.sketches).map_err(|e| e.to_string())?;
+                        cam.set_view(self.view);
+                        cam
+                    }
                 };
                 // Cosmetic thread marks are left out unless the request asks for them.
                 let threads = match p.get("threads").filter(|v| !v.is_null()) {
@@ -452,7 +455,7 @@ impl Headless {
                 let section = s.section.clone();
                 let s = shown.as_ref().unwrap_or(s);
                 let cam = match p.get("fit").and_then(Value::as_bool) {
-                    Some(true) => solidcraft_engine::view::picture_fit(s, cam).map_err(|e| e.to_string())?,
+                    Some(true) => solidcraft_engine::view::picture_fit_with_sketches(s, cam, guides.sketches).map_err(|e| e.to_string())?,
                     _ => cam,
                 };
                 let mut scene = solidcraft_engine::view::scene_with_thread_markings(

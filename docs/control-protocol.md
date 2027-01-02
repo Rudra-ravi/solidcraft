@@ -647,6 +647,8 @@ label metadata. The bridged MCP server checks it before requesting a labelled sc
 for one picture; the bridged MCP server refuses them for an app that does not advertise it.
 `screenshot_threads: true` advertises that `ui.render` takes `threads`; the bridged MCP server
 refuses `threads: false` for an app that does not advertise it, as that app would draw the marks.
+`screenshot_sketches: true` advertises that `ui.render` takes `sketches`; the bridged MCP server
+refuses `sketches: false` for an app that does not advertise it, as that app would draw visible sketches.
 `screenshot_transparent: true` advertises that `ui.render` takes `transparent`; the bridged MCP
 server refuses it for an app that does not advertise it.
 `joint_drive: true` advertises [interactive joint driving](#driving-a-joint-interactively).

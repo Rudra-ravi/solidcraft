@@ -327,7 +327,12 @@ fn warm_visible_meshes(bodies: &[&solidcraft_doc::ModelBody]) {
 /// hidden ones, or ones in hidden components), and healthy saved routes. What Home, Fit and
 /// the orbit pivot frame. A model that cannot be placed is the error.
 pub fn bounds(s: &Session) -> Result<Aabb3> {
-    bounds_by(s, true, |body| body.mesh_bounds(), true)
+    bounds_by(s, true, |body| body.mesh_bounds(), true, true)
+}
+
+/// [`bounds`] with optional sketch inclusion, for renders that omit sketches (`sketches: false`).
+pub fn bounds_with_sketches(s: &Session, include_sketches: bool) -> Result<Aabb3> {
+    bounds_by(s, true, |body| body.mesh_bounds(), true, include_sketches)
 }
 
 /// [`bounds`] without the route lines: the visible product itself. Render lighting aims at
@@ -335,7 +340,7 @@ pub fn bounds(s: &Session) -> Result<Aabb3> {
 /// the bodies must not move the lights' aim. Render draws a body at 0% display opacity as its
 /// appearance says, so it counts here.
 pub fn product_bounds(s: &Session) -> Result<Aabb3> {
-    bounds_by(s, true, |body| body.mesh_bounds(), false)
+    bounds_by(s, true, |body| body.mesh_bounds(), false, true)
 }
 
 /// The Point Clouds folder's tree key (`Visibility::hidden_folders`).
@@ -355,12 +360,12 @@ pub fn shown_point_clouds(s: &Session) -> impl Iterator<Item = &solidcraft_doc::
 /// ([`solidcraft_kernel::Body::outline_bounds`]), which a face curving out past all of its edges
 /// can exceed. Frames a design whose bodies are still being meshed.
 pub fn unmeshed_bounds(s: &Session) -> Result<Aabb3> {
-    bounds_by(s, false, |body| body.cached_mesh().map(|m| m.bounds()).unwrap_or_else(|| body.outline_bounds()), true)
+    bounds_by(s, false, |body| body.cached_mesh().map(|m| m.bounds()).unwrap_or_else(|| body.outline_bounds()), true, true)
 }
 
 /// `modelling`: the bounds of the modelling view's picture, which draws saved routes and leaves
 /// out a body at 0% display opacity (`browser.opacity`); Render's picture does neither.
-fn bounds_by(s: &Session, warm: bool, of: impl Fn(&solidcraft_doc::ModelBody) -> Aabb3, modelling: bool) -> Result<Aabb3> {
+fn bounds_by(s: &Session, warm: bool, of: impl Fn(&solidcraft_doc::ModelBody) -> Aabb3, modelling: bool, include_sketches: bool) -> Result<Aabb3> {
     let st = s.world_state()?;
     let visible: Vec<&solidcraft_doc::ModelBody> =
         st.bodies.iter().filter(|x| s.body_visible(&x.name) && (!modelling || s.display_opacity(&x.name) > 0.0)).collect();
@@ -371,8 +376,10 @@ fn bounds_by(s: &Session, warm: bool, of: impl Fn(&solidcraft_doc::ModelBody) ->
     for body in visible {
         b = b.union(&of(body));
     }
-    for ss in st.sketches.iter().filter(|x| sketch_shown(s, x.feature)) {
-        b = b.union(&sketch_bounds(ss));
+    if include_sketches {
+        for ss in st.sketches.iter().filter(|x| sketch_shown(s, x.feature)) {
+            b = b.union(&sketch_bounds(ss));
+        }
     }
     for c in shown_point_clouds(s) {
         for p in c.world_corners().into_iter().flatten() {
@@ -1322,8 +1329,14 @@ pub fn picture_shown_asked(p: &serde_json::Value) -> bool {
 
 /// `cam` framing what `s` shows, looking the same way: a model render's `fit`. `s` is what the
 /// picture is drawn from ([`picture_shown`]), so bodies left out of it do not count.
-pub fn picture_fit(s: &Session, mut cam: Camera) -> Result<Camera> {
-    cam.fit(&solidcraft_render::view_bounds(&bounds(s)?));
+pub fn picture_fit(s: &Session, cam: Camera) -> Result<Camera> {
+    picture_fit_with_sketches(s, cam, true)
+}
+
+/// Like [`picture_fit`], omitting visible sketches from the fitted bounds when `include_sketches`
+/// is false.
+pub fn picture_fit_with_sketches(s: &Session, mut cam: Camera, include_sketches: bool) -> Result<Camera> {
+    cam.fit(&solidcraft_render::view_bounds(&bounds_with_sketches(s, include_sketches)?));
     Ok(cam)
 }
 
@@ -2384,8 +2397,14 @@ pub fn home_view(s: &Session) -> Option<Camera> {
 
 /// Camera framing the model (iso view).
 pub fn home_camera(s: &Session) -> Result<Camera> {
+    home_camera_with_sketches(s, true)
+}
+
+/// Like [`home_camera`], omitting visible sketches from the fitted bounds when `include_sketches`
+/// is false.
+pub fn home_camera_with_sketches(s: &Session, include_sketches: bool) -> Result<Camera> {
     let mut c = Camera { frame: s.doc.view_frame, ..Camera::default() };
-    let b = bounds(s)?;
+    let b = bounds_with_sketches(s, include_sketches)?;
     if !b.is_empty() {
         c.fit(&solidcraft_render::view_bounds(&b));
     } else {
@@ -2689,6 +2708,17 @@ mod tests {
         let without = scene_with_guides(&s, &cam, &[], Guides { grid: false, axes: false, sketches: false, ..Default::default() }).unwrap();
         assert!(!with.lines.is_empty(), "visible sketch should produce scene lines");
         assert!(without.lines.is_empty(), "sketches: false should omit all sketch lines");
+
+        // Excluding sketches from fit/home framing keeps a small body centered instead of framing a far sketch.
+        let mut s2 = Session::default();
+        s2.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        s2.execute("sketch.create", &json!({"plane": "XY"})).unwrap();
+        s2.execute("sketch.rectangle.two_point", &json!({"p0": [500, 0], "p1": [520, 20]})).unwrap();
+        s2.execute("sketch.finish", &json!({})).unwrap();
+        let with_sk_cam = picture_fit_with_sketches(&s2, Camera::default(), true).unwrap();
+        let body_only_cam = picture_fit_with_sketches(&s2, Camera::default(), false).unwrap();
+        assert!(body_only_cam.target.x < 10.0, "body-only fit should center on box near origin: {:?}", body_only_cam.target);
+        assert!(with_sk_cam.distance > body_only_cam.distance * 5.0, "sketch-inclusive fit should zoom out for far sketch");
     }
 
     /// A model render's own `isolate`, `hide` and `opacity` change what that one picture shows

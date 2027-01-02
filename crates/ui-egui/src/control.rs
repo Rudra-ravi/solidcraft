@@ -2661,7 +2661,7 @@ impl ModelRender {
         };
         let session = shown.as_ref().unwrap_or(session);
         if self.q.fit == Some(true) {
-            match solidcraft_engine::view::picture_fit(session, self.cam) {
+            match solidcraft_engine::view::picture_fit_with_sketches(session, self.cam, self.look.guides.sketches) {
                 Ok(cam) => self.cam = cam,
                 Err(e) => return err(e.to_string()),
             }
