@@ -2384,7 +2384,6 @@ fn consumed_sketches(doc: &solidcraft_doc::Document) -> impl Iterator<Item = u64
             }
             FeatureKind::Sweep { sketch, path_sketch, path, rails, .. } => {
                 push_id(sketch.0);
-                push_id(path_sketch.0);
                 for entry in path {
                     push_id(entry.split(*path_sketch).0.0);
                 }
@@ -3519,6 +3518,25 @@ mod tests {
         assert!(sketch_shown(&sw, prof) && sketch_shown(&sw, path_sk));
         sw.execute("solid.sweep", &json!({"sketch": prof, "path_sketch": path_sk, "path": ["p1"], "operation": "new"})).unwrap();
         assert!(!sketch_shown(&sw, prof) && !sketch_shown(&sw, path_sk), "sweep hides its profile and path sketches");
+
+        // An unused fallback `path_sketch` must stay visible when every path entry names another sketch.
+        let mut sw2 = Session::default();
+        let prof2 = sw2.execute("sketch.create", &json!({"plane": "XY"})).unwrap()["sketch"].as_u64().unwrap();
+        sw2.execute("sketch.circle.center", &json!({"center": [0, 0], "radius": 3})).unwrap();
+        sw2.execute("sketch.finish", &json!({})).unwrap();
+        let unused_sk = sw2.execute("sketch.create", &json!({"plane": "YZ"})).unwrap()["sketch"].as_u64().unwrap();
+        sw2.execute("sketch.line", &json!({"points": [[0, 0], [0, 10]], "ids": ["u1"]})).unwrap();
+        sw2.execute("sketch.finish", &json!({})).unwrap();
+        let actual_sk = sw2.execute("sketch.create", &json!({"plane": "XZ"})).unwrap()["sketch"].as_u64().unwrap();
+        sw2.execute("sketch.line", &json!({"points": [[0, 0], [0, 20]], "ids": ["p1"]})).unwrap();
+        sw2.execute("sketch.finish", &json!({})).unwrap();
+        sw2.execute(
+            "solid.sweep",
+            &json!({"sketch": prof2, "path_sketch": unused_sk, "path": [{"sketch": actual_sk, "curve": "p1"}], "operation": "new"}),
+        )
+        .unwrap();
+        assert!(!sketch_shown(&sw2, prof2) && !sketch_shown(&sw2, actual_sk), "sweep hides profile and used path sketch");
+        assert!(sketch_shown(&sw2, unused_sk), "unused fallback path_sketch must remain visible");
     }
 }
 
