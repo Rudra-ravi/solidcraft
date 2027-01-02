@@ -2587,6 +2587,9 @@ pub struct InspectSymmetryResult {
     pub max_centroid_offset_mm: f64,
     pub max_bbox_mirror_error_mm: f64,
     pub pairs: Vec<SymmetryPairResult>,
+    /// Bodies with no mirrored partner when `pairs` is omitted (forces `symmetric: false`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }

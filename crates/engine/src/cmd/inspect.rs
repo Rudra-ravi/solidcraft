@@ -150,7 +150,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .read_only()
         .contract(&SYMMETRY_CONTRACT)
         .output(output_schema_for::<crate::schema::inspect::InspectSymmetryResult>)
-        .params("plane?: XY|XZ|YZ (default XZ); offset?: mm (default 0); pairs?: [[bodyA, bodyB]]; tolerance?: mm (default 0.01) → symmetric, max_volume_diff_mm3, max_centroid_offset_mm, max_bbox_mirror_error_mm, pairs: [{a, b, symmetric, volume_diff_mm3, volume_diff_pct, centroid_offset_mm, bbox_mirror_error_mm}]"),
+        .params("plane?: XY|XZ|YZ (default XZ); offset?: mm (default 0); pairs?: [[bodyA, bodyB]]; tolerance?: mm (default 0.01) → symmetric, max_volume_diff_mm3, max_centroid_offset_mm, max_bbox_mirror_error_mm, pairs: [{a, b, symmetric, volume_diff_mm3, volume_diff_pct, centroid_offset_mm, bbox_mirror_error_mm}], unmatched?: [body names]"),
     CommandSpec::new("inspect.ground_clearance", "Ground Clearance", crate::checked!("inspect.ground_clearance", ground_clearance))
         .icon("inspect")
         .noundo()
@@ -2570,13 +2570,15 @@ fn kernel_curve_kind(k: solidcraft_kernel::CurveKind) -> KernelCurveKind {
 }
 
 fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
+    use cad_geom::vec_geom::Vec3Geom;
+
     let cmd = "inspect.symmetry";
     let params: crate::schema::inspect::InspectSymmetryParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let plane_raw = params.plane.as_deref().unwrap_or("XZ").trim().to_ascii_uppercase();
-    let axis: usize = match plane_raw.as_str() {
-        "YZ" => 0,
-        "XZ" => 1,
-        "XY" => 2,
+    let normal = match plane_raw.as_str() {
+        "YZ" => Vec3::X,
+        "XZ" => Vec3::Y,
+        "XY" => Vec3::Z,
         _ => return Err(bad(cmd, "`plane` must be \"XY\", \"XZ\", or \"YZ\"")),
     };
     let offset = params.offset.unwrap_or(0.0);
@@ -2587,24 +2589,24 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
     if !tol.is_finite() || tol < 0.0 {
         return Err(bad(cmd, "`tolerance` must be a non-negative finite number"));
     }
+    let mirror_plane = cad_geom::symmetry::MirrorPlane::new(normal, offset).ok_or_else(|| bad(cmd, "invalid mirror plane"))?;
+    let plane_origin = normal * offset;
     let world = s.world_state()?;
     let defs = s.model.state();
-    let mut measured: std::collections::BTreeMap<String, (f64, [f64; 3], [f64; 3], [f64; 3])> = std::collections::BTreeMap::new();
-    for b in &world.bodies {
-        if let Ok(m) = measure_body(b, Some(&defs)) {
-            measured.insert(b.name.clone(), (m.volume, m.centroid.into(), m.bbox.min.into(), m.bbox.max.into()));
+    let mut measured: std::collections::BTreeMap<String, (f64, Vec3, Vec3, Vec3)> = std::collections::BTreeMap::new();
+    let mut unmatched = Vec::new();
+
+    let mut measure_named = |name: &str| -> Result<(f64, Vec3, Vec3, Vec3)> {
+        if let Some(&entry) = measured.get(name) {
+            return Ok(entry);
         }
-    }
-    let mirror_pt = |mut pt: [f64; 3]| -> [f64; 3] {
-        pt[axis] = 2.0 * offset - pt[axis];
-        pt
+        let b = world.body(name).ok_or_else(|| bad(cmd, format!("no body `{name}`")))?;
+        let m = measure_body(b, Some(&defs)).map_err(|e| bad(cmd, format!("measuring `{name}` failed: {e}")))?;
+        let entry = (m.volume, m.centroid, m.bbox.min, m.bbox.max);
+        measured.insert(name.to_string(), entry);
+        Ok(entry)
     };
-    let mirror_box = |min: [f64; 3], max: [f64; 3]| -> ([f64; 3], [f64; 3]) {
-        let (mut m_min, mut m_max) = (min, max);
-        m_min[axis] = 2.0 * offset - max[axis];
-        m_max[axis] = 2.0 * offset - min[axis];
-        (m_min, m_max)
-    };
+
     let pairs_list: Vec<[String; 2]> = match params.pairs {
         Some(list) => {
             if list.len() > 1000 {
@@ -2613,33 +2615,44 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
             list
         }
         None => {
+            for b in &world.bodies {
+                measure_named(&b.name)?;
+            }
             let names: Vec<String> = measured.keys().cloned().collect();
             let mut used = std::collections::BTreeSet::new();
             let mut auto_pairs = Vec::new();
+            // Classify strictly straddling bodies as self-pairs first so bodies that merely touch
+            // the mirror plane remain available for partner matching.
+            for name in &names {
+                let Some(&(_, _, min, max)) = measured.get(name) else { continue };
+                let lo_h = mirror_plane.height(min);
+                let hi_h = mirror_plane.height(max);
+                if lo_h < -tol && hi_h > tol {
+                    used.insert(name.clone());
+                    auto_pairs.push([name.clone(), name.clone()]);
+                }
+            }
             for name in &names {
                 if used.contains(name) {
                     continue;
                 }
-                let Some((_, com, min, max)) = measured.get(name) else { continue };
-                if min[axis] <= offset && max[axis] >= offset {
-                    used.insert(name.clone());
-                    auto_pairs.push([name.clone(), name.clone()]);
-                    continue;
-                }
-                let mc = mirror_pt(*com);
+                let Some(&(_, com, _, _)) = measured.get(name) else { continue };
+                let mc = mirror_plane.reflect(com);
                 let best = names
                     .iter()
                     .filter(|other| *other != name && !used.contains(*other))
                     .filter_map(|other| {
-                        let (_, ocom, _, _) = measured.get(other)?;
-                        let d = cad_geom::ground_clearance::point_distance(mc, *ocom);
-                        Some((other, d))
+                        let &(_, ocom, _, _) = measured.get(other)?;
+                        Some((other, mc.dist(ocom)))
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((other, _)) = best {
                     used.insert(name.clone());
                     used.insert(other.clone());
                     auto_pairs.push([name.clone(), other.clone()]);
+                } else {
+                    used.insert(name.clone());
+                    unmatched.push(name.clone());
                 }
             }
             auto_pairs
@@ -2647,21 +2660,30 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut results = Vec::with_capacity(pairs_list.len());
     let (mut max_vol_diff, mut max_com_off, mut max_bbox_err) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let mut all_sym = true;
+    let mut all_sym = unmatched.is_empty();
     for [a, b] in pairs_list {
-        let (vol_a, com_a, min_a, max_a) = *measured.get(&a).ok_or_else(|| bad(cmd, format!("no measured body `{a}`")))?;
-        let (vol_b, com_b, min_b, max_b) = *measured.get(&b).ok_or_else(|| bad(cmd, format!("no measured body `{b}`")))?;
+        let (vol_a, com_a, min_a, max_a) = measure_named(&a)?;
+        let (vol_b, com_b, min_b, max_b) = measure_named(&b)?;
         let vol_diff = (vol_a - vol_b).abs();
         let vol_pct = 100.0 * vol_diff / vol_a.max(vol_b).max(1e-12);
-        let mc = mirror_pt(com_a);
-        let com_off = cad_geom::ground_clearance::point_distance(mc, com_b);
-        let (m_min, m_max) = mirror_box(min_a, max_a);
-        let mut bbox_err = 0.0_f64;
-        for i in 0..3 {
-            bbox_err = bbox_err.max((m_min[i] - min_b[i]).abs()).max((m_max[i] - max_b[i]).abs());
-        }
+        let mc = mirror_plane.reflect(com_a);
+        let com_off = mc.dist(com_b);
+        let (m_min, m_max) = cad_geom::ground_clearance::reflect_aabb(&mirror_plane, min_a, max_a);
+        let bbox_err = cad_geom::ground_clearance::aabb_max_diff(m_min, m_max, min_b, max_b);
         let vol_tol = vol_a.max(vol_b).max(1.0) * 1e-3 + tol;
-        let sym = com_off <= tol && bbox_err <= tol && vol_diff <= vol_tol;
+        let summary_ok = com_off <= tol && bbox_err <= tol && vol_diff <= vol_tol;
+        let sym = if summary_ok {
+            let body_a = world.body(&a).ok_or_else(|| bad(cmd, format!("no body `{a}`")))?;
+            let body_b = world.body(&b).ok_or_else(|| bad(cmd, format!("no body `{b}`")))?;
+            let parts: Vec<&solidcraft_kernel::Body> = if a == b { vec![&body_a.body] } else { vec![&body_a.body, &body_b.body] };
+            match solidcraft_kernel::mirror_symmetric(&parts, plane_origin, normal) {
+                Ok(Some(exact)) => exact,
+                Ok(None) => return Err(bad(cmd, format!("exact mirror symmetry check for `{a}` / `{b}` is unsupported"))),
+                Err(e) => return Err(bad(cmd, format!("exact mirror symmetry check for `{a}` / `{b}` failed: {e}"))),
+            }
+        } else {
+            false
+        };
         all_sym &= sym;
         max_vol_diff = max_vol_diff.max(vol_diff);
         max_com_off = max_com_off.max(com_off);
@@ -2687,6 +2709,7 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
             max_centroid_offset_mm: max_com_off,
             max_bbox_mirror_error_mm: max_bbox_err,
             pairs: results,
+            unmatched,
             param_warnings: Vec::new(),
         },
     )
@@ -2708,23 +2731,30 @@ fn ground_clearance(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let world = s.world_state()?;
     let defs = s.model.state();
-    let measure_box = |name: &str| -> Result<([f64; 3], [f64; 3], [f64; 3])> {
+    let mut contact_bodies = Vec::with_capacity(params.contacts.len());
+    let mut contact_centroids = Vec::with_capacity(params.contacts.len());
+    for name in &params.contacts {
         let b = world.body(name).ok_or_else(|| bad(cmd, format!("no body `{name}`")))?;
         let m = measure_body(b, Some(&defs)).map_err(|e| bad(cmd, format!("measuring `{name}` failed: {e}")))?;
-        Ok((m.bbox.min.into(), m.bbox.max.into(), m.centroid.into()))
-    };
-    let mut contact_boxes = Vec::with_capacity(params.contacts.len());
-    for name in &params.contacts {
-        contact_boxes.push(measure_box(name)?);
+        contact_bodies.push(b);
+        contact_centroids.push(m.centroid);
     }
-    let plane = cad_geom::ground_clearance::fit_ground_plane(&contact_boxes, up_raw, fwd_raw).map_err(|e| bad(cmd, e))?;
+    let plane =
+        cad_geom::ground_clearance::fit_supporting_ground_plane(&contact_centroids, Vec3::from(up_raw), Vec3::from(fwd_raw), 1e-2, |idx, dir| {
+            let b = contact_bodies.get(idx).ok_or_else(|| "invalid contact index".to_string())?;
+            solidcraft_kernel::levels_along_direction(&b.body, Vec3::ZERO, dir)
+                .map(|[lo, _]| lo)
+                .map_err(|e| format!("measuring `{}` support failed: {e}", b.name))
+        })
+        .map_err(|e| bad(cmd, e))?;
     let mut bodies = Vec::with_capacity(params.check.len());
     let mut min_clearance = f64::INFINITY;
     let mut all_clear = true;
     for name in &params.check {
-        let (min, max, _) = measure_box(name)?;
-        let clearance = cad_geom::ground_clearance::box_clearance(min, max, &plane);
-        let clears = clearance >= 0.0;
+        let b = world.body(name).ok_or_else(|| bad(cmd, format!("no body `{name}`")))?;
+        let [clearance, _] = solidcraft_kernel::levels_along_direction(&b.body, plane.origin, plane.normal)
+            .map_err(|e| bad(cmd, format!("measuring `{name}` clearance failed: {e}")))?;
+        let clears = clearance >= -1e-6;
         all_clear &= clears;
         min_clearance = min_clearance.min(clearance);
         bodies.push(crate::schema::inspect::GroundClearanceBody { body: name.clone(), clearance_mm: clearance, clears });
@@ -2732,8 +2762,8 @@ fn ground_clearance(s: &mut Session, p: &Value) -> Result<Value> {
     typed_reply(
         cmd,
         crate::schema::inspect::InspectGroundClearanceResult {
-            plane_origin: plane.origin,
-            plane_normal: plane.normal,
+            plane_origin: plane.origin.into(),
+            plane_normal: plane.normal.into(),
             deck_angle_deg: plane.deck_angle_deg,
             all_clear,
             min_clearance_mm: min_clearance,
@@ -2925,6 +2955,32 @@ mod body_pattern_measure_tests {
         let bad_sym = run(&mut s, "inspect.symmetry", json!({"plane": "XZ", "pairs": [["WingL", "WingR_Bad"]]}));
         assert_eq!(bad_sym["symmetric"], false, "{bad_sym}");
         assert!(bad_sym["max_bbox_mirror_error_mm"].as_f64().unwrap() > 1.5, "{bad_sym}");
+
+        // Plane-touching mirrored boxes (Y=[-10,0] and Y=[0,10]) pair with each other, not themselves.
+        let mut s_touch = Session::default();
+        run(&mut s_touch, "solid.box", json!({"length": 10, "width": 10, "height": 5, "corner": [0, -10, 0], "body_name": "Left"}));
+        run(
+            &mut s_touch,
+            "solid.box",
+            json!({"length": 10, "width": 10, "height": 5, "corner": [0, 0, 0], "operation": "new", "body_name": "Right"}),
+        );
+        let touch = run(&mut s_touch, "inspect.symmetry", json!({"plane": "XZ"}));
+        assert_eq!(touch["symmetric"], true, "plane-touching mirrored pair should be symmetric: {touch}");
+
+        // A single off-plane body is reported in `unmatched` and fails symmetry.
+        let mut s_one = Session::default();
+        run(&mut s_one, "solid.box", json!({"length": 10, "width": 10, "height": 5, "corner": [0, 10, 0], "body_name": "Solo"}));
+        let one = run(&mut s_one, "inspect.symmetry", json!({"plane": "XZ"}));
+        assert_eq!(one["symmetric"], false, "unmatched body must not be symmetric: {one}");
+        assert_eq!(one["unmatched"], json!(["Solo"]), "{one}");
+
+        // A centered box rotated 30° about Z matches summary bounds/centroid/volume, so exact B-rep
+        // mirror symmetry must catch the asymmetry.
+        let mut s_rot = Session::default();
+        run(&mut s_rot, "solid.box", json!({"length": 20, "width": 10, "height": 2, "corner": [-10, -5, -1], "body_name": "Rot"}));
+        run(&mut s_rot, "solid.move", json!({"bodies": ["Rot"], "axis": [0, 0, 1], "origin": [0, 0, 0], "angle": "30 deg"}));
+        let rot = run(&mut s_rot, "inspect.symmetry", json!({"plane": "XZ"}));
+        assert_eq!(rot["symmetric"], false, "30° rotated box is not XZ-symmetric: {rot}");
     }
 
     #[test]
@@ -2937,22 +2993,41 @@ mod body_pattern_measure_tests {
             "solid.box",
             json!({"length": 10, "width": 10, "height": 10, "corner": [-105, -5, 10], "operation": "new", "body_name": "TailWheel"}),
         );
-        // Propeller tip extends to z = -2 at x = 50 (below the inclined ground line z = -5 -> clears by ~3 mm).
+        // Propeller tip extends to z = -2 at x = 50 (above the inclined ground line -> clears).
         run(
             &mut s,
             "solid.box",
             json!({"length": 4, "width": 4, "height": 20, "corner": [48, -2, -2], "operation": "new", "body_name": "PropClear"}),
         );
-        // Lower propeller tip extends to z = -10 at x = 50 (strikes ground line z = -5 by ~5 mm).
+        // Lower propeller tip extends to z = -10 at x = 50 (strikes ground line).
         run(
             &mut s,
             "solid.box",
             json!({"length": 4, "width": 4, "height": 20, "corner": [48, -2, -10], "operation": "new", "body_name": "PropStrike"}),
         );
-        let r = run(&mut s, "inspect.ground_clearance", json!({"contacts": ["MainGear", "TailWheel"], "check": ["PropClear", "PropStrike"]}));
+        let r = run(
+            &mut s,
+            "inspect.ground_clearance",
+            json!({"contacts": ["MainGear", "TailWheel"], "check": ["MainGear", "TailWheel", "PropClear", "PropStrike"]}),
+        );
         assert_eq!(r["all_clear"], false, "{r}");
-        assert!(r["bodies"][0]["clears"].as_bool() == Some(true), "{r}");
-        assert!(r["bodies"][1]["clears"].as_bool() == Some(false), "{r}");
-        assert!(r["bodies"][1]["clearance_mm"].as_f64().unwrap() < 0.0, "{r}");
+        assert!(r["bodies"][0]["clears"].as_bool() == Some(true), "MainGear must rest on plane without cutting: {r}");
+        assert!(r["bodies"][1]["clears"].as_bool() == Some(true), "TailWheel must rest on plane without cutting: {r}");
+        assert!(r["bodies"][2]["clears"].as_bool() == Some(true), "{r}");
+        assert!(r["bodies"][3]["clears"].as_bool() == Some(false), "{r}");
+        assert!(r["bodies"][3]["clearance_mm"].as_f64().unwrap() < 0.0, "{r}");
+
+        // Sphere centered at [0, 0, 1.5] with radius 1 clears X + Z = 0 by (1.5 / sqrt(2) - 1) ≈ +0.06066 mm
+        // whereas its AABB corner would report a false strike.
+        let mut s_sph = Session::default();
+        run(&mut s_sph, "solid.sphere", json!({"center": [-10, 0, 10], "radius": 1, "body_name": "C1"}));
+        run(&mut s_sph, "solid.sphere", json!({"center": [10, 0, -10], "radius": 1, "operation": "new", "body_name": "C2"}));
+        run(&mut s_sph, "solid.sphere", json!({"center": [0, 0, 1.5], "radius": 1, "operation": "new", "body_name": "Ball"}));
+        // C1 and C2 spheres of radius 1 have lower common tangent X + Z = -sqrt(2), so Ball at [0,0,1.5]
+        // has exact clearance 1.5 / sqrt(2) ≈ 1.06066 mm (and clears by > 1.0 mm, never a box strike).
+        let rs = run(&mut s_sph, "inspect.ground_clearance", json!({"contacts": ["C1", "C2"], "check": ["Ball"]}));
+        assert_eq!(rs["all_clear"], true, "{rs}");
+        let clr = rs["bodies"][0]["clearance_mm"].as_f64().unwrap();
+        assert!((clr - 1.5 / std::f64::consts::SQRT_2).abs() < 1e-4, "expected exact spherical clearance, got {clr}: {rs}");
     }
 }
