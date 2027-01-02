@@ -143,17 +143,31 @@ fn interference_steps(p: &Value, m: &MotionStudy, cmd: &str) -> Result<Vec<f64>>
         steps.sort_by(f64::total_cmp);
         steps.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
         if steps.len() > MAX_SAMPLES {
-            steps.truncate(MAX_SAMPLES);
-            if let Some(last) = steps.last_mut() {
-                *last = max_step;
-            }
+            return Err(bad(
+                cmd,
+                format!(
+                    "`keyframes_only` selects {} poses, above the {MAX_SAMPLES}-sample limit; pass `samples` or a larger `step_stride`",
+                    steps.len()
+                ),
+            ));
         }
         return Ok(steps);
     }
     if let Some(stride) = stride {
-        let mut steps: Vec<f64> = Vec::new();
+        let count = u64::from(m.steps).div_ceil(u64::from(stride)) + 1;
+        if count > MAX_SAMPLES as u64 {
+            let min_stride = u64::from(m.steps).div_ceil((MAX_SAMPLES - 1) as u64);
+            return Err(bad(
+                cmd,
+                format!(
+                    "`step_stride` {stride} selects {count} poses for a {}-step study, above the {MAX_SAMPLES}-sample limit; use `step_stride` >= {min_stride} or `samples`",
+                    m.steps
+                ),
+            ));
+        }
+        let mut steps: Vec<f64> = Vec::with_capacity(count as usize);
         let mut cur: u32 = 0;
-        while cur < m.steps && steps.len() + 1 < MAX_SAMPLES {
+        while cur < m.steps {
             steps.push(f64::from(cur));
             cur = cur.saturating_add(stride);
         }
@@ -162,6 +176,25 @@ fn interference_steps(p: &Value, m: &MotionStudy, cmd: &str) -> Result<Vec<f64>>
     }
     let n = samples(p, m, 2, cmd)?;
     Ok((0..n).map(|k| step_of(m, k, n)).collect())
+}
+
+/// Whether `steps` evaluates every whole study step `0..=total`.
+fn covers_every_step(steps: &[f64], total: u32) -> bool {
+    if steps.len() <= total as usize {
+        return false;
+    }
+    let mut covered = vec![false; total as usize + 1];
+    for &s in steps {
+        let r = s.round();
+        if (s - r).abs() <= 1e-9
+            && r >= 0.0
+            && r <= f64::from(total)
+            && let Some(slot) = covered.get_mut(r as usize)
+        {
+            *slot = true;
+        }
+    }
+    covered.into_iter().all(|c| c)
 }
 
 /// [`play`], with the copy's model rebuilt after each drive when `rebuild`: for a check that
@@ -796,8 +829,8 @@ pub(super) fn interference_within(s: &mut Session, p: &Value, budget: usize, sec
             reason,
         })
         .collect();
-    // Fewer samples than steps (the limit, `samples`, `step_stride`, or `keyframes_only`) leaves steps between them unchecked.
-    let note = (n <= m.steps as usize).then(|| {
+    // Missing any whole study step (the limit, `samples`, `step_stride`, or `keyframes_only`) leaves steps unchecked.
+    let note = (!covers_every_step(&sample_steps, m.steps)).then(|| {
         format!(
             "the study has {} steps and was to be checked at only {n} poses along it, not at every step: an overlap that begins and ends between two of them is missed",
             m.steps
@@ -1058,9 +1091,21 @@ mod tests {
         run(&mut s, "motion.study", json!({"name": "Slide", "steps": 20, "keys": [{"joint": "Rail", "points": [[0, 10], [10, 5], [20, 0]]}]}));
         let strided = run(&mut s, "motion.interference", json!({"study": "Slide", "step_stride": 5}));
         assert_eq!(strided["samples"], 5, "steps 0, 5, 10, 15, 20: {strided}");
+        assert!(strided["note"].is_string(), "strided check skips steps and should emit note: {strided}");
         let kf = run(&mut s, "motion.interference", json!({"study": "Slide", "keyframes_only": true}));
         assert_eq!(kf["samples"], 3, "keyframes 0, 10, 20: {kf}");
         assert!(s.execute("motion.interference", &json!({"study": "Slide", "step_stride": 5, "keyframes_only": true})).is_err());
         assert!(s.execute("motion.interference", &json!({"study": "Slide", "step_stride": 0})).is_err());
+
+        // Stride selecting more than MAX_SAMPLES is refused rather than silently dropping steps.
+        run(&mut s, "motion.study", json!({"name": "Long", "steps": 2000, "keys": [{"joint": "Rail", "points": [[0, 10], [2000, 0]]}]}));
+        let err = s.execute("motion.interference", &json!({"study": "Long", "step_stride": 1})).unwrap_err().to_string();
+        assert!(err.contains("step_stride") && err.contains("1000"), "{err}");
+
+        // Fractional keyframes [0, 0.5, 2] on a 2-step study skip step 1 and must keep `note`.
+        run(&mut s, "motion.study", json!({"name": "Frac", "steps": 2, "keys": [{"joint": "Rail", "points": [[0, 10], [0.5, 8], [2, 6]]}]}));
+        let frac = run(&mut s, "motion.interference", json!({"study": "Frac", "keyframes_only": true}));
+        assert_eq!(frac["samples"], 3, "{frac}");
+        assert!(frac["note"].is_string(), "fractional keyframes skip step 1 and must keep note: {frac}");
     }
 }
